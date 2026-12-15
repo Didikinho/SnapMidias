@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="bg_primary">#0E0E0F</color>
+    <color name="bg_surface">#18181B</color>
+    <color name="bg_surface_alt">#232327</color>
+    <color name="border_subtle">#2D2D32</color>
+    <color name="text_primary">#F4F4F5</color>
+    <color name="text_secondary">#A1A1AA</color>
+    <color name="text_muted">#71717A</color>
+    <color name="accent">#F4F4F5</color>
+    <color name="accent_text">#0E0E0F</color>
+    <color name="accent_soft">#27272A</color>
+    <color name="success">#4ADE80</color>
+    <color name="success_bg">#12291C</color>
+    <color name="danger">#F87171</color>
+    <color name="danger_bg">#2E1517</color>
+    <color name="badge_video_bg">#172554</color>
+    <color name="badge_video_fg">#93C5FD</color>
+    <color name="badge_audio_bg">#3B0764</color>
+    <color name="badge_audio_fg">#D8B4FE</color>
+    <color name="ic_launcher_bg">#10141B</color>
+</resources>
