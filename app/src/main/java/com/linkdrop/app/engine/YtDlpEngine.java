@@ -51,7 +51,7 @@ public final class YtDlpEngine {
                                                     boolean audioOnly, int maxQuality,
                                                     String processId,
                                                     final ProgressCallback callback)
-            throws YoutubeDLException, InterruptedException {
+            throws YoutubeDLException, InterruptedException, YoutubeDL.CanceledException {
         ensureInitialized(context);
         YoutubeDLRequest request = YtDlpCommandBuilder.createRequest(
                 url, outputDir, audioOnly, maxQuality);
@@ -85,7 +85,7 @@ public final class YtDlpEngine {
         ensureInitialized(context);
         return YoutubeDL.getInstance().updateYoutubeDL(
                 context.getApplicationContext(),
-                YoutubeDL.UpdateChannel.STABLE
+                YoutubeDL.UpdateChannel._STABLE
         );
     }
 }

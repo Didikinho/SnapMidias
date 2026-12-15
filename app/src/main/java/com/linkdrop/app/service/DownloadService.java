@@ -219,6 +219,9 @@ public final class DownloadService extends Service {
             ));
             notifyCompleted(rawTitle, FormatUtils.formatBytes(finalSize));
 
+        } catch (com.yausername.youtubedl_android.YoutubeDL.CanceledException e) {
+            DownloadStateBus.post(new DownloadStateBus.Snapshot(
+                    DownloadStateBus.Status.CANCELLED, "", "", 0, null));
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
             DownloadStateBus.post(new DownloadStateBus.Snapshot(
