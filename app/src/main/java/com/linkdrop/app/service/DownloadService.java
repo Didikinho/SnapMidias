@@ -141,16 +141,20 @@ public final class DownloadService extends Service {
         final String modeLabel = audioOnly ? "Áudio MP3" : "Vídeo MP4";
 
         try {
+            if (YtDlpEngine.isUpdateRunning()) {
+                updateProgress(platform + " • " + modeLabel, "Finalizando atualização da mídia…", -1);
+                YtDlpEngine.waitForOngoingUpdate();
+            }
+
             if (!YtDlpEngine.isInitialized()) {
-                updateProgress(platform + " • " + modeLabel, "Preparando motor yt-dlp…", -1);
+                updateProgress(platform + " • " + modeLabel, "Preparando motor…", -1);
                 YtDlpEngine.ensureInitialized(this);
             }
 
-            // First-ever launch (e.g., user shared a link straight after installing):
-            // update bundled yt-dlp automatically before downloading so lay users don't hit errors.
+            // If launched straight from Share Sheet before any update check has completed:
             if (DownloadHistoryStore.getLastYtDlpUpdateMs(this) == 0L && !cancelled.get()) {
-                updateProgress(platform + " • " + modeLabel, "Atualizando yt-dlp (1ª vez)…", -1);
-                YtDlpEngine.autoUpdateIfNeeded(this, YtDlpEngine.AUTO_UPDATE_INTERVAL_MS);
+                updateProgress(platform + " • " + modeLabel, "Atualizando mídia automaticamente…", -1);
+                YtDlpEngine.checkAndUpdateOnOpen(this);
             }
 
             updateProgress(platform + " • " + modeLabel, "Conectando…", -1);

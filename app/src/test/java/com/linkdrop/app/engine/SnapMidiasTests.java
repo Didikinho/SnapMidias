@@ -10,7 +10,7 @@ import java.util.List;
 
 /**
  * Unit tests for SnapMidias yt-dlp command builder, MP3 320k/128k flags,
- * video quality selectors, progress parser, and media file discovery.
+ * 1080p max video quality cap, native downloader tuning, and file discovery.
  */
 public final class SnapMidiasTests {
 
@@ -50,7 +50,7 @@ public final class SnapMidiasTests {
 
     public static void main(String[] args) throws Exception {
         testAudioMp3HighAndCompact();
-        testVideoQualityFormats();
+        testVideoQualityCappedAt1080p();
         testProgressFormatting();
         testFileDiscovery();
         testUrlAndFormatUtils();
@@ -65,7 +65,8 @@ public final class SnapMidiasTests {
         assertTrue(hasFlag(highOpts, "-x"), "Audio high has -x");
         assertEquals("mp3", findOptionValue(highOpts, "--audio-format"), "Audio high format mp3");
         assertEquals("0", findOptionValue(highOpts, "--audio-quality"), "Audio high quality 0 (320kbps)");
-        assertEquals("libaria2c.so", findOptionValue(highOpts, "--downloader"), "Uses aria2c");
+        assertEquals("10M", findOptionValue(highOpts, "--http-chunk-size"), "Uses 10M HTTP chunking");
+        assertTrue(!hasFlag(highOpts, "--downloader"), "Does not spawn external aria2c subprocess");
         assertTrue(hasFlag(highOpts, "--embed-metadata"), "Embeds metadata");
         assertTrue(hasFlag(highOpts, "--no-playlist"), "Single item mode");
 
@@ -76,20 +77,22 @@ public final class SnapMidiasTests {
         assertEquals("128K", findOptionValue(compactOpts, "--audio-quality"), "Audio compact quality 128K");
     }
 
-    private static void testVideoQualityFormats() {
+    private static void testVideoQualityCappedAt1080p() {
         File dir = new File("/tmp/snapmidias_test");
         File cacheDir = new File("/tmp/snapmidias_cache");
 
-        List<YtDlpCommandBuilder.OptionPair> bestOpts =
+        // Any value <= 0 or > 1080 is strictly capped at 1080p
+        List<YtDlpCommandBuilder.OptionPair> defaultOpts =
                 YtDlpCommandBuilder.buildOptions(dir, cacheDir, false, 0);
-        assertEquals("bestvideo[ext=mp4]+bestaudio[ext=m4a]/bestvideo+bestaudio/best[ext=mp4]/best",
-                findOptionValue(bestOpts, "-f"), "Best video format");
-        assertEquals("mp4", findOptionValue(bestOpts, "--merge-output-format"), "Merges to mp4");
-        assertEquals("libaria2c.so", findOptionValue(bestOpts, "--downloader"), "Video uses aria2c");
-        assertTrue(hasFlag(bestOpts, "--force-ipv4"), "Forces IPv4 to avoid mobile timeout stalls");
-        assertEquals(cacheDir.getAbsolutePath(), findOptionValue(bestOpts, "--cache-dir"), "Uses yt-dlp player cache");
-        assertTrue(findOptionValue(bestOpts, "--downloader-args").contains("--file-allocation=none"), "aria2c disables pre-allocation freeze");
-        assertTrue(findOptionValue(bestOpts, "--downloader-args").contains("--disable-ipv6=true"), "aria2c disables IPv6 stall");
+        assertTrue(findOptionValue(defaultOpts, "-f").contains("height<=1080"), "Default video capped at 1080p");
+        assertTrue(findOptionValue(defaultOpts, "-f").contains("vcodec^=avc1"), "Prefers H.264 MP4 for fast merge");
+        assertEquals("mp4", findOptionValue(defaultOpts, "--merge-output-format"), "Merges to mp4");
+        assertEquals(cacheDir.getAbsolutePath(), findOptionValue(defaultOpts, "--cache-dir"), "Uses yt-dlp player cache");
+        assertEquals("4", findOptionValue(defaultOpts, "--concurrent-fragments"), "Uses 4 concurrent fragments");
+
+        List<YtDlpCommandBuilder.OptionPair> cappedFrom4k =
+                YtDlpCommandBuilder.buildOptions(dir, false, 2160);
+        assertTrue(findOptionValue(cappedFrom4k, "-f").contains("height<=1080"), "4K request capped at 1080p");
 
         List<YtDlpCommandBuilder.OptionPair> p1080 =
                 YtDlpCommandBuilder.buildOptions(dir, false, 1080);
@@ -115,7 +118,7 @@ public final class SnapMidiasTests {
                 YtDlpCommandBuilder.formatProgressLine("[Merger] Merging formats into \"clip.mp4\"", 100f, 0L, false, 1080),
                 "FFmpeg merge message");
         assertEquals("Baixando • 42% • restante 01:05",
-                YtDlpCommandBuilder.formatProgressLine("[download] 42.0% of 10MiB", 42.0f, 65L, false, 0),
+                YtDlpCommandBuilder.formatProgressLine("[download] 42.0% of 10MiB", 42.0f, 65L, false, 1080),
                 "Download percent and ETA");
     }
 
@@ -123,11 +126,9 @@ public final class SnapMidiasTests {
         File tmpDir = Files.createTempDirectory("snapmidias_disc_").toFile();
         try {
             File part = new File(tmpDir, "video.mp4.part");
-            File aria = new File(tmpDir, "video.mp4.aria2");
             File thumb = new File(tmpDir, "video.webp");
             File mp3 = new File(tmpDir, "Minha Musica.mp3");
             Files.write(part.toPath(), "partial".getBytes(StandardCharsets.UTF_8));
-            Files.write(aria.toPath(), "meta".getBytes(StandardCharsets.UTF_8));
             Files.write(thumb.toPath(), "img".getBytes(StandardCharsets.UTF_8));
             Files.write(mp3.toPath(), "ID3_MP3_BYTES".getBytes(StandardCharsets.UTF_8));
 

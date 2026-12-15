@@ -8,17 +8,20 @@ import java.util.List;
 import java.util.Locale;
 
 /**
- * Pure command builder and output parser for yt-dlp + FFmpeg + aria2c.
- * Optimized for fast download startup on mobile networks (IPv4-first, player cache,
- * aria2c without disk pre-allocation stalls).
+ * Pure command builder and output parser for yt-dlp + FFmpeg.
+ *
+ * Tuned for reliable, fast downloads on mobile networks:
+ * - Uses yt-dlp's built-in HTTP/DASH/HLS downloader with 10MB chunking and concurrent fragments
+ *   (avoids aria2c subprocess overhead and YouTube/Instagram 403/stall issues).
+ * - Video quality is capped at 1080p max (default 1080p) with H.264/MP4 priority for fast merge
+ *   and universal Android playback compatibility.
+ * - Audio extracts true MP3 via bundled FFmpeg (320kbps on Alta, 128K on Compacta).
  */
 public final class YtDlpCommandBuilder {
 
+    public static final int DEFAULT_MAX_VIDEO_HEIGHT = 1080;
     public static final int AUDIO_QUALITY_HIGH_320K = 0;
     public static final int AUDIO_QUALITY_COMPACT_128K = 1;
-
-    public static final String ARIA2C_FAST_ARGS =
-            "aria2c:-x 4 -s 4 -k 1M --file-allocation=none --disable-ipv6=true --connect-timeout=10";
 
     public static final class OptionPair {
         public final String flag;
@@ -32,16 +35,10 @@ public final class YtDlpCommandBuilder {
 
     private YtDlpCommandBuilder() {}
 
-    /**
-     * Convenience overload without explicit cacheDir (preserved for tests/backwards compatibility).
-     */
     public static List<OptionPair> buildOptions(File outputDir, boolean audioOnly, int maxQuality) {
         return buildOptions(outputDir, null, audioOnly, maxQuality);
     }
 
-    /**
-     * Builds the ordered list of yt-dlp CLI arguments for either MP4 video or MP3 audio.
-     */
     public static List<OptionPair> buildOptions(File outputDir, File cacheDir,
                                                 boolean audioOnly, int maxQuality) {
         List<OptionPair> opts = new ArrayList<OptionPair>();
@@ -49,20 +46,16 @@ public final class YtDlpCommandBuilder {
         opts.add(new OptionPair("--no-playlist", null));
         opts.add(new OptionPair("--no-warnings", null));
 
-        // Fast startup optimizations on mobile networks:
-        // 1) --force-ipv4 avoids 10-30s IPv6 timeout stalls on mobile carriers / Wi-Fi routers.
-        // 2) --cache-dir caches YouTube's JS player decipherer between downloads.
-        // 3) aria2c with --file-allocation=none avoids flash storage pre-allocation freezes.
-        opts.add(new OptionPair("--force-ipv4", null));
+        // Fast, reliable native yt-dlp downloader tuning (no external aria2c subprocess stalls)
         opts.add(new OptionPair("--socket-timeout", "15"));
         opts.add(new OptionPair("--retries", "3"));
+        opts.add(new OptionPair("--fragment-retries", "3"));
         opts.add(new OptionPair("--concurrent-fragments", "4"));
+        opts.add(new OptionPair("--http-chunk-size", "10M"));
         if (cacheDir != null) {
             opts.add(new OptionPair("--cache-dir", cacheDir.getAbsolutePath()));
         }
 
-        opts.add(new OptionPair("--downloader", "libaria2c.so"));
-        opts.add(new OptionPair("--downloader-args", ARIA2C_FAST_ARGS));
         opts.add(new OptionPair("-o", outputDir.getAbsolutePath() + "/%(title).80s.%(ext)s"));
 
         if (audioOnly) {
@@ -73,7 +66,10 @@ public final class YtDlpCommandBuilder {
                     maxQuality == AUDIO_QUALITY_COMPACT_128K ? "128K" : "0"));
             opts.add(new OptionPair("--embed-metadata", null));
         } else {
-            opts.add(new OptionPair("-f", buildVideoFormatSelector(maxQuality)));
+            int effectiveMax = (maxQuality > 0 && maxQuality <= DEFAULT_MAX_VIDEO_HEIGHT)
+                    ? maxQuality
+                    : DEFAULT_MAX_VIDEO_HEIGHT;
+            opts.add(new OptionPair("-f", buildVideoFormatSelector(effectiveMax)));
             opts.add(new OptionPair("--merge-output-format", "mp4"));
         }
 
@@ -81,12 +77,13 @@ public final class YtDlpCommandBuilder {
     }
 
     public static String buildVideoFormatSelector(int maxQuality) {
-        if (maxQuality <= 0) {
-            return "bestvideo[ext=mp4]+bestaudio[ext=m4a]/bestvideo+bestaudio/best[ext=mp4]/best";
-        }
-        return "bestvideo[height<=" + maxQuality + "][ext=mp4]+bestaudio[ext=m4a]"
-                + "/bestvideo[height<=" + maxQuality + "]+bestaudio"
-                + "/best[height<=" + maxQuality + "]/best";
+        int cap = (maxQuality > 0 && maxQuality <= DEFAULT_MAX_VIDEO_HEIGHT)
+                ? maxQuality
+                : DEFAULT_MAX_VIDEO_HEIGHT;
+        return "bestvideo[height<=" + cap + "][ext=mp4][vcodec^=avc1]+bestaudio[ext=m4a]"
+                + "/bestvideo[height<=" + cap + "][ext=mp4]+bestaudio[ext=m4a]"
+                + "/bestvideo[height<=" + cap + "]+bestaudio"
+                + "/best[height<=" + cap + "]/best";
     }
 
     public static YoutubeDLRequest createRequest(String url, File outputDir, File cacheDir,
@@ -102,9 +99,6 @@ public final class YtDlpCommandBuilder {
         return request;
     }
 
-    /**
-     * Converts raw yt-dlp / FFmpeg / aria2c output into a concise Portuguese status label.
-     */
     public static String formatProgressLine(String line, float progress, long etaSeconds,
                                             boolean audioOnly, int maxQuality) {
         if (line != null) {
@@ -144,10 +138,6 @@ public final class YtDlpCommandBuilder {
         return String.format(Locale.US, "%02d:%02d", mins, secs);
     }
 
-    /**
-     * Finds the final downloaded/converted media file inside the working directory,
-     * ignoring temporary .part / .ytdl / .aria2 artifacts.
-     */
     public static File findDownloadedMediaFile(File dir, boolean audioOnly) {
         if (dir == null || !dir.isDirectory()) {
             return null;

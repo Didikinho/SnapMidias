@@ -4,7 +4,8 @@
     <string name="app_subtitle">Downloader minimalista</string>
     <string name="status_idle">Inativo • 0% em 2º plano</string>
     <string name="status_working">Baixando…</string>
-    <string name="status_updating">Atualizando yt-dlp…</string>
+    <string name="status_checking">Verificando mídia…</string>
+    <string name="status_media_up_to_date">Seu App está com a mídia em dia</string>
     <string name="url_hint">Cole o link (YouTube, Instagram, vídeo…)</string>
     <string name="btn_paste">Colar</string>
     <string name="btn_clear">Limpar</string>
@@ -33,11 +34,8 @@
     <string name="toast_cancelled">Download cancelado</string>
     <string name="toast_open_failed">Nenhum app encontrado para abrir este arquivo.</string>
     <string name="quick_share_title">Download rápido</string>
-    <string name="quick_share_video_sub">Melhor qualidade</string>
+    <string name="quick_share_video_sub">Full HD • 1080p</string>
     <string name="quick_share_audio_sub">MP3 • 320 kbps</string>
     <string name="quick_share_customize">Escolher qualidade manualmente</string>
-    <string name="btn_update_ytdlp">Atualizar yt-dlp</string>
-    <string name="toast_updating_ytdlp">Verificando atualização do yt-dlp…</string>
-    <string name="toast_ytdlp_updated">yt-dlp atualizado com sucesso</string>
-    <string name="toast_ytdlp_latest">yt-dlp já está na versão mais recente</string>
+    <string name="toast_media_updated">Mídia atualizada! Seu App está com a mídia em dia</string>
 </resources>

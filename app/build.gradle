@@ -10,8 +10,8 @@ android {
         applicationId "com.linkdrop.app"
         minSdk 26
         targetSdk 34
-        versionCode 3
-        versionName "2.1.0"
+        versionCode 4
+        versionName "2.2.0"
 
         // APK único universal compatível com celulares Android 64-bit (arm64-v8a) e 32-bit (armeabi-v7a),
         // excluindo arquiteturas de emulador (x86/x86_64) para reduzir o tamanho.
@@ -20,7 +20,7 @@ android {
         }
     }
 
-    // Obrigatório para o youtubedl-android extrair libpython.so, libffmpeg.so e libaria2c.so no Android 10+
+    // Obrigatório para o youtubedl-android extrair libpython.so e libffmpeg.so no Android 10+
     packaging {
         jniLibs {
             useLegacyPackaging = true
@@ -44,5 +44,4 @@ dependencies {
     def youtubedlAndroid = "0.18.1"
     implementation "io.github.junkfood02.youtubedl-android:library:${youtubedlAndroid}"
     implementation "io.github.junkfood02.youtubedl-android:ffmpeg:${youtubedlAndroid}"
-    implementation "io.github.junkfood02.youtubedl-android:aria2c:${youtubedlAndroid}"
 }

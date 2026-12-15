@@ -3,7 +3,6 @@ package com.linkdrop.app.engine;
 import android.content.Context;
 
 import com.linkdrop.app.storage.DownloadHistoryStore;
-import com.yausername.aria2c.Aria2c;
 import com.yausername.ffmpeg.FFmpeg;
 import com.yausername.youtubedl_android.YoutubeDL;
 import com.yausername.youtubedl_android.YoutubeDLException;
@@ -17,21 +16,27 @@ import kotlin.Unit;
 import kotlin.jvm.functions.Function3;
 
 /**
- * Wrapper around yausername/youtubedl-android (library + ffmpeg + aria2c) with:
- * - Fast thread-safe initialization (pre-warmed on app open so downloads start instantly)
- * - Automatic yt-dlp updating on first launch / every 72h while in foreground (0% idle battery)
- * - Automatic self-heal update (STABLE -> NIGHTLY fallback) if a download fails due to outdated extractors
+ * Thread-safe wrapper around yausername/youtubedl-android (library + ffmpeg) with:
+ * - Mutual exclusion between yt-dlp binary updates and active downloads (eliminates race condition errors)
+ * - Automatic update check every time the app is opened (0% background battery when closed)
+ * - Automatic recovery update (STABLE -> NIGHTLY fallback) if a download fails due to outdated extractors
  */
 public final class YtDlpEngine {
 
-    public static final long AUTO_UPDATE_INTERVAL_MS = 72L * 60L * 60L * 1000L; // 3 days
-    public static final long RECOVERY_UPDATE_COOLDOWN_MS = 30L * 60L * 1000L;   // 30 minutes
+    public static final long RECOVERY_UPDATE_COOLDOWN_MS = 10L * 60L * 1000L; // 10 minutes
+
+    public enum CheckResult {
+        UPDATED,
+        UP_TO_DATE,
+        FAILED
+    }
 
     public interface ProgressCallback {
         void onProgress(float progress, long etaInSeconds, String line);
     }
 
     private static final AtomicBoolean INITIALIZED = new AtomicBoolean(false);
+    private static final AtomicBoolean UPDATE_RUNNING = new AtomicBoolean(false);
     private static final Object INIT_LOCK = new Object();
     private static final Object UPDATE_LOCK = new Object();
 
@@ -39,6 +44,10 @@ public final class YtDlpEngine {
 
     public static boolean isInitialized() {
         return INITIALIZED.get();
+    }
+
+    public static boolean isUpdateRunning() {
+        return UPDATE_RUNNING.get();
     }
 
     public static void ensureInitialized(Context context) throws YoutubeDLException {
@@ -52,30 +61,31 @@ public final class YtDlpEngine {
             Context appContext = context.getApplicationContext();
             YoutubeDL.getInstance().init(appContext);
             FFmpeg.getInstance().init(appContext);
-            Aria2c.getInstance().init(appContext);
             INITIALIZED.set(true);
         }
     }
 
     /**
-     * Checks if yt-dlp needs an automatic update (first run or older than minIntervalMs).
-     * Runs synchronously on the caller's background thread and records the timestamp.
-     *
-     * @return true if a new yt-dlp binary was downloaded and installed.
+     * Blocks briefly only if an in-flight yt-dlp binary update is currently writing to disk,
+     * preventing "Text file busy" or corrupted-binary failures on the first download attempt.
      */
-    public static boolean autoUpdateIfNeeded(Context context, long minIntervalMs) {
-        Context appContext = context.getApplicationContext();
-        long now = System.currentTimeMillis();
-        long last = DownloadHistoryStore.getLastYtDlpUpdateMs(appContext);
-        if (last > 0L && (now - last) < minIntervalMs) {
-            return false;
+    public static void waitForOngoingUpdate() {
+        if (!UPDATE_RUNNING.get()) {
+            return;
         }
         synchronized (UPDATE_LOCK) {
-            long refreshedLast = DownloadHistoryStore.getLastYtDlpUpdateMs(appContext);
-            long currentNow = System.currentTimeMillis();
-            if (refreshedLast > 0L && (currentNow - refreshedLast) < minIntervalMs) {
-                return false;
-            }
+            // Acquiring UPDATE_LOCK guarantees the active update has finished writing the binary.
+        }
+    }
+
+    /**
+     * Runs on every app open: initializes yt-dlp + FFmpeg and checks if a newer yt-dlp is available.
+     * If outdated, updates automatically. If already current, returns UP_TO_DATE.
+     */
+    public static CheckResult checkAndUpdateOnOpen(Context context) {
+        Context appContext = context.getApplicationContext();
+        synchronized (UPDATE_LOCK) {
+            UPDATE_RUNNING.set(true);
             try {
                 ensureInitialized(appContext);
                 YoutubeDL.UpdateStatus status = YoutubeDL.getInstance().updateYoutubeDL(
@@ -83,22 +93,25 @@ public final class YtDlpEngine {
                         YoutubeDL.UpdateChannel._STABLE
                 );
                 DownloadHistoryStore.setLastYtDlpUpdateMs(appContext, System.currentTimeMillis());
-                return status == YoutubeDL.UpdateStatus.DONE;
+                return status == YoutubeDL.UpdateStatus.DONE
+                        ? CheckResult.UPDATED
+                        : CheckResult.UP_TO_DATE;
             } catch (Exception ignored) {
-                return false;
+                return CheckResult.FAILED;
+            } finally {
+                UPDATE_RUNNING.set(false);
             }
         }
     }
 
     /**
-     * Automatic recovery update invoked when a download fails due to an outdated extractor.
-     * Tries STABLE first, and if already up to date, tries NIGHTLY to pick up fresh YouTube/Instagram fixes.
-     *
-     * @return true if yt-dlp was actually updated and the caller should retry the download.
+     * Automatic recovery update invoked if a download fails due to an outdated extractor.
+     * Tries STABLE first, then NIGHTLY as fallback.
      */
     public static boolean updateForErrorRecovery(Context context) {
         Context appContext = context.getApplicationContext();
         synchronized (UPDATE_LOCK) {
+            UPDATE_RUNNING.set(true);
             try {
                 ensureInitialized(appContext);
                 YoutubeDL.UpdateStatus stableStatus = YoutubeDL.getInstance().updateYoutubeDL(
@@ -117,6 +130,8 @@ public final class YtDlpEngine {
                 return nightlyStatus == YoutubeDL.UpdateStatus.DONE;
             } catch (Exception ignored) {
                 return false;
+            } finally {
+                UPDATE_RUNNING.set(false);
             }
         }
     }
@@ -126,6 +141,7 @@ public final class YtDlpEngine {
                                                     String processId,
                                                     final ProgressCallback callback)
             throws YoutubeDLException, InterruptedException, YoutubeDL.CanceledException {
+        waitForOngoingUpdate();
         ensureInitialized(context);
         File cacheDir = new File(context.getApplicationContext().getCacheDir(), "ytdlp_cache");
         if (!cacheDir.exists()) {
@@ -156,19 +172,6 @@ public final class YtDlpEngine {
         try {
             YoutubeDL.getInstance().destroyProcessById(processId);
         } catch (Exception ignored) {
-        }
-    }
-
-    public static YoutubeDL.UpdateStatus updateBinary(Context context) throws YoutubeDLException {
-        Context appContext = context.getApplicationContext();
-        synchronized (UPDATE_LOCK) {
-            ensureInitialized(appContext);
-            YoutubeDL.UpdateStatus status = YoutubeDL.getInstance().updateYoutubeDL(
-                    appContext,
-                    YoutubeDL.UpdateChannel._STABLE
-            );
-            DownloadHistoryStore.setLastYtDlpUpdateMs(appContext, System.currentTimeMillis());
-            return status;
         }
     }
 }

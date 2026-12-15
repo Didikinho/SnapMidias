@@ -7,7 +7,6 @@ import android.app.Dialog;
 import android.content.ActivityNotFoundException;
 import android.content.ClipData;
 import android.content.ClipboardManager;
-import android.content.DialogInterface;
 import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.graphics.Color;
@@ -32,24 +31,29 @@ import android.widget.TextView;
 import android.widget.Toast;
 
 import com.linkdrop.app.R;
+import com.linkdrop.app.engine.YtDlpCommandBuilder;
 import com.linkdrop.app.engine.YtDlpEngine;
 import com.linkdrop.app.service.DownloadService;
 import com.linkdrop.app.service.DownloadStateBus;
 import com.linkdrop.app.storage.DownloadHistoryStore;
 import com.linkdrop.app.util.FormatUtils;
 import com.linkdrop.app.util.UrlUtils;
-import com.yausername.youtubedl_android.YoutubeDL;
 
 import java.util.List;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * Minimalist single-screen UI for SnapMidias.
- * Zero background tasks, supports 1-tap SnapTube-style Share sheet, adaptive dark/light themes.
+ * - Zero background battery usage when closed.
+ * - Automatically checks and updates yt-dlp every time the app is opened.
+ * - Caps video quality at 1080p (1080p / 720p / 480p) and Audio in MP3 (320k / 128k).
+ * - Supports 1-tap SnapTube-style Share sheet.
  */
 public final class MainActivity extends Activity implements DownloadStateBus.Listener {
 
     private static final int REQ_STORAGE_PERM = 201;
     private static final int REQ_NOTIF_PERM = 202;
+    private static final long CHECK_DEBOUNCE_MS = 25_000L;
 
     private EditText etUrl;
     private TextView tvStatusPill;
@@ -76,8 +80,11 @@ public final class MainActivity extends Activity implements DownloadStateBus.Lis
     private Dialog quickShareDialog;
 
     private boolean audioOnly = false;
-    private int selectedQuality = 0; // Video: 0=best, 1080, 720, 480; Audio: 0=320k, 1=128k
+    private int selectedQuality = YtDlpCommandBuilder.DEFAULT_MAX_VIDEO_HEIGHT; // Video: 1080, 720, 480; Audio: 0=320k, 1=128k
     private boolean isWorking = false;
+    private boolean mediaUpToDate = false;
+    private long lastOpenCheckMs = 0L;
+    private final AtomicBoolean openCheckInFlight = new AtomicBoolean(false);
 
     private String pendingUrl;
 
@@ -91,67 +98,6 @@ public final class MainActivity extends Activity implements DownloadStateBus.Lis
         updateFormatUI();
         refreshHistory();
         handleIncomingIntent(getIntent());
-        warmUpEngineAndAutoUpdate();
-    }
-
-    /**
-     * Pre-unpacks yt-dlp/FFmpeg/aria2c on app open so downloads start immediately,
-     * and auto-updates yt-dlp (first launch or every 72h) ONLY while the app is open.
-     * Exits immediately once complete -> 0% background battery drain when idle.
-     */
-    private void warmUpEngineAndAutoUpdate() {
-        final long lastUpdate = DownloadHistoryStore.getLastYtDlpUpdateMs(this);
-        final boolean needsUpdate = (lastUpdate == 0L)
-                || (System.currentTimeMillis() - lastUpdate >= YtDlpEngine.AUTO_UPDATE_INTERVAL_MS);
-
-        new Thread(new Runnable() {
-            @Override
-            public void run() {
-                try {
-                    YtDlpEngine.ensureInitialized(getApplicationContext());
-                    if (!needsUpdate) {
-                        return;
-                    }
-                    runOnUiThread(new Runnable() {
-                        @Override
-                        public void run() {
-                            if (!isWorking && !isFinishing()) {
-                                tvStatusPill.setText(R.string.status_updating);
-                                tvStatusPill.setBackgroundResource(R.drawable.bg_pill_working);
-                                tvStatusPill.setTextColor(getColor(R.color.text_primary));
-                            }
-                        }
-                    });
-                    final boolean updated = YtDlpEngine.autoUpdateIfNeeded(
-                            getApplicationContext(), YtDlpEngine.AUTO_UPDATE_INTERVAL_MS);
-                    runOnUiThread(new Runnable() {
-                        @Override
-                        public void run() {
-                            if (!isWorking && !isFinishing()) {
-                                tvStatusPill.setText(R.string.status_idle);
-                                tvStatusPill.setBackgroundResource(R.drawable.bg_pill_idle);
-                                tvStatusPill.setTextColor(getColor(R.color.success));
-                                if (updated) {
-                                    Toast.makeText(MainActivity.this,
-                                            R.string.toast_ytdlp_updated, Toast.LENGTH_SHORT).show();
-                                }
-                            }
-                        }
-                    });
-                } catch (Exception ignored) {
-                    runOnUiThread(new Runnable() {
-                        @Override
-                        public void run() {
-                            if (!isWorking && !isFinishing()) {
-                                tvStatusPill.setText(R.string.status_idle);
-                                tvStatusPill.setBackgroundResource(R.drawable.bg_pill_idle);
-                                tvStatusPill.setTextColor(getColor(R.color.success));
-                            }
-                        }
-                    });
-                }
-            }
-        }, "SnapMidias-WarmUp").start();
     }
 
     @Override
@@ -165,6 +111,7 @@ public final class MainActivity extends Activity implements DownloadStateBus.Lis
     protected void onStart() {
         super.onStart();
         DownloadStateBus.setListener(this);
+        checkMediaEngineOnOpen();
     }
 
     @Override
@@ -177,6 +124,58 @@ public final class MainActivity extends Activity implements DownloadStateBus.Lis
     protected void onDestroy() {
         dismissQuickShareDialog();
         super.onDestroy();
+    }
+
+    /**
+     * Checks yt-dlp every time the user opens the app (only while in foreground, 0% idle battery).
+     * Updates automatically if outdated; otherwise shows "Seu App está com a mídia em dia".
+     */
+    private void checkMediaEngineOnOpen() {
+        long now = System.currentTimeMillis();
+        if (isWorking || (now - lastOpenCheckMs) < CHECK_DEBOUNCE_MS) {
+            return;
+        }
+        if (!openCheckInFlight.compareAndSet(false, true)) {
+            return;
+        }
+        lastOpenCheckMs = now;
+
+        if (!isWorking) {
+            tvStatusPill.setText(R.string.status_checking);
+            tvStatusPill.setBackgroundResource(R.drawable.bg_pill_working);
+            tvStatusPill.setTextColor(getColor(R.color.text_primary));
+        }
+
+        new Thread(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    final YtDlpEngine.CheckResult result =
+                            YtDlpEngine.checkAndUpdateOnOpen(getApplicationContext());
+                    runOnUiThread(new Runnable() {
+                        @Override
+                        public void run() {
+                            if (isFinishing() || isDestroyed()) return;
+                            if (result == YtDlpEngine.CheckResult.UPDATED
+                                    || result == YtDlpEngine.CheckResult.UP_TO_DATE) {
+                                mediaUpToDate = true;
+                                if (!isWorking) {
+                                    applyIdleStatusPill();
+                                }
+                                if (result == YtDlpEngine.CheckResult.UPDATED) {
+                                    Toast.makeText(MainActivity.this,
+                                            R.string.toast_media_updated, Toast.LENGTH_SHORT).show();
+                                }
+                            } else if (!isWorking) {
+                                applyIdleStatusPill();
+                            }
+                        }
+                    });
+                } finally {
+                    openCheckInFlight.set(false);
+                }
+            }
+        }, "SnapMidias-AutoCheck").start();
     }
 
     private void bindViews() {
@@ -257,7 +256,7 @@ public final class MainActivity extends Activity implements DownloadStateBus.Lis
             public void onClick(View v) {
                 if (audioOnly) {
                     audioOnly = false;
-                    selectedQuality = 0;
+                    selectedQuality = YtDlpCommandBuilder.DEFAULT_MAX_VIDEO_HEIGHT;
                     updateFormatUI();
                 }
             }
@@ -268,7 +267,7 @@ public final class MainActivity extends Activity implements DownloadStateBus.Lis
             public void onClick(View v) {
                 if (!audioOnly) {
                     audioOnly = true;
-                    selectedQuality = 0;
+                    selectedQuality = YtDlpCommandBuilder.AUDIO_QUALITY_HIGH_320K;
                     updateFormatUI();
                 }
             }
@@ -277,7 +276,7 @@ public final class MainActivity extends Activity implements DownloadStateBus.Lis
         chipQ1.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
-                selectedQuality = 0;
+                selectedQuality = audioOnly ? YtDlpCommandBuilder.AUDIO_QUALITY_HIGH_320K : 1080;
                 updateQualityChips();
             }
         });
@@ -285,20 +284,12 @@ public final class MainActivity extends Activity implements DownloadStateBus.Lis
         chipQ2.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
-                selectedQuality = audioOnly ? 1 : 1080;
+                selectedQuality = audioOnly ? YtDlpCommandBuilder.AUDIO_QUALITY_COMPACT_128K : 720;
                 updateQualityChips();
             }
         });
 
         chipQ3.setOnClickListener(new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                selectedQuality = 720;
-                updateQualityChips();
-            }
-        });
-
-        chipQ4.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
                 selectedQuality = 480;
@@ -348,7 +339,7 @@ public final class MainActivity extends Activity implements DownloadStateBus.Lis
     }
 
     /**
-     * SnapTube-style minimalist bottom sheet allowing 1-tap Video (MP4) or Audio (MP3 320kbps) download.
+     * SnapTube-style minimalist bottom sheet allowing 1-tap Video (1080p MP4) or Audio (MP3 320kbps) download.
      */
     private void showQuickShareSheet(final String url) {
         dismissQuickShareDialog();
@@ -373,7 +364,7 @@ public final class MainActivity extends Activity implements DownloadStateBus.Lis
             @Override
             public void onClick(View v) {
                 audioOnly = false;
-                selectedQuality = 0; // Melhor qualidade MP4
+                selectedQuality = 1080;
                 updateFormatUI();
                 dialog.dismiss();
                 startDownloadWithPermissionChecks(url);
@@ -384,7 +375,7 @@ public final class MainActivity extends Activity implements DownloadStateBus.Lis
             @Override
             public void onClick(View v) {
                 audioOnly = true;
-                selectedQuality = 0; // MP3 320kbps Alta
+                selectedQuality = YtDlpCommandBuilder.AUDIO_QUALITY_HIGH_320K;
                 updateFormatUI();
                 dialog.dismiss();
                 startDownloadWithPermissionChecks(url);
@@ -469,25 +460,23 @@ public final class MainActivity extends Activity implements DownloadStateBus.Lis
             tabAudio.setBackground(null);
             tabAudio.setTextColor(getColor(R.color.text_secondary));
 
-            chipQ1.setText(R.string.quality_best);
-            chipQ2.setText(R.string.quality_1080);
-            chipQ3.setText(R.string.quality_720);
-            chipQ4.setText(R.string.quality_480);
+            chipQ1.setText(R.string.quality_1080);
+            chipQ2.setText(R.string.quality_720);
+            chipQ3.setText(R.string.quality_480);
             chipQ3.setVisibility(View.VISIBLE);
-            chipQ4.setVisibility(View.VISIBLE);
+            chipQ4.setVisibility(View.GONE);
         }
         updateQualityChips();
     }
 
     private void updateQualityChips() {
         if (audioOnly) {
-            styleChip(chipQ1, selectedQuality == 0);
-            styleChip(chipQ2, selectedQuality == 1);
+            styleChip(chipQ1, selectedQuality == YtDlpCommandBuilder.AUDIO_QUALITY_HIGH_320K);
+            styleChip(chipQ2, selectedQuality == YtDlpCommandBuilder.AUDIO_QUALITY_COMPACT_128K);
         } else {
-            styleChip(chipQ1, selectedQuality == 0);
-            styleChip(chipQ2, selectedQuality == 1080);
-            styleChip(chipQ3, selectedQuality == 720);
-            styleChip(chipQ4, selectedQuality == 480);
+            styleChip(chipQ1, selectedQuality == 1080);
+            styleChip(chipQ2, selectedQuality == 720);
+            styleChip(chipQ3, selectedQuality == 480);
         }
     }
 
@@ -519,7 +508,6 @@ public final class MainActivity extends Activity implements DownloadStateBus.Lis
             return;
         }
 
-        // Legacy storage permission check only for Android 8-9 (API 26-28)
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
             if (checkSelfPermission(Manifest.permission.WRITE_EXTERNAL_STORAGE)
                     != PackageManager.PERMISSION_GRANTED) {
@@ -529,7 +517,6 @@ public final class MainActivity extends Activity implements DownloadStateBus.Lis
             }
         }
 
-        // Optional notification permission on Android 13+ (proceeds either way)
         if (Build.VERSION.SDK_INT >= 33) {
             if (checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)
                     != PackageManager.PERMISSION_GRANTED) {
@@ -556,7 +543,6 @@ public final class MainActivity extends Activity implements DownloadStateBus.Lis
                 showError("Permissão de armazenamento necessária para salvar na pasta Downloads.");
             }
         } else if (requestCode == REQ_NOTIF_PERM) {
-            // Even if user declines notifications, download still works cleanly inside the app
             launchDownload(url);
         }
     }
@@ -567,7 +553,7 @@ public final class MainActivity extends Activity implements DownloadStateBus.Lis
         btnDownload.setAlpha(0.55f);
         cardProgress.setVisibility(View.VISIBLE);
         tvActiveTitle.setText("Preparando…");
-        tvActiveStatus.setText("Iniciando motor yt-dlp sob demanda…");
+        tvActiveStatus.setText("Iniciando download…");
         progressBar.setIndeterminate(true);
         DownloadService.startDownload(this, url, audioOnly, selectedQuality);
     }
@@ -627,7 +613,17 @@ public final class MainActivity extends Activity implements DownloadStateBus.Lis
         btnDownload.setEnabled(true);
         btnDownload.setAlpha(1.0f);
         cardProgress.setVisibility(View.GONE);
-        tvStatusPill.setText(R.string.status_idle);
+        applyIdleStatusPill();
+    }
+
+    private void applyIdleStatusPill() {
+        if (openCheckInFlight.get()) {
+            tvStatusPill.setText(R.string.status_checking);
+            tvStatusPill.setBackgroundResource(R.drawable.bg_pill_working);
+            tvStatusPill.setTextColor(getColor(R.color.text_primary));
+            return;
+        }
+        tvStatusPill.setText(mediaUpToDate ? R.string.status_media_up_to_date : R.string.status_idle);
         tvStatusPill.setBackgroundResource(R.drawable.bg_pill_idle);
         tvStatusPill.setTextColor(getColor(R.color.success));
     }
@@ -699,12 +695,12 @@ public final class MainActivity extends Activity implements DownloadStateBus.Lis
 
         TextView info = new TextView(this);
         info.setText("Pasta de destino: Downloads/LinkDrop\n\n"
-                + "Motor de download:\n"
-                + "• yt-dlp + FFmpeg + aria2c (embutidos)\n"
+                + "Qualidade e formatos:\n"
+                + "• Vídeo em MP4 até 1080p (Full HD)\n"
                 + "• Áudio em MP3 real (320 kbps na opção Alta, 128 kbps na Compacta)\n\n"
-                + "Economia de bateria:\n"
-                + "• Zero processos, serviços ou alarmes quando inativo.\n"
-                + "• O motor só é inicializado sob demanda ao baixar ou atualizar manualmente.");
+                + "Atualização e bateria:\n"
+                + "• O motor de mídia é verificado e atualizado automaticamente ao abrir o app.\n"
+                + "• Zero processos, serviços ou alarmes rodando em segundo plano quando fechado.");
         info.setTextSize(13f);
         info.setTextColor(getColor(R.color.text_secondary));
         box.addView(info);
@@ -712,43 +708,7 @@ public final class MainActivity extends Activity implements DownloadStateBus.Lis
         new AlertDialog.Builder(this)
                 .setTitle(R.string.settings_title)
                 .setView(box)
-                .setNeutralButton(R.string.btn_update_ytdlp, new DialogInterface.OnClickListener() {
-                    @Override
-                    public void onClick(DialogInterface dialog, int which) {
-                        runManualYtDlpUpdate();
-                    }
-                })
                 .setPositiveButton("Fechar", null)
                 .show();
-    }
-
-    private void runManualYtDlpUpdate() {
-        Toast.makeText(this, R.string.toast_updating_ytdlp, Toast.LENGTH_SHORT).show();
-        new Thread(new Runnable() {
-            @Override
-            public void run() {
-                try {
-                    final YoutubeDL.UpdateStatus status = YtDlpEngine.updateBinary(getApplicationContext());
-                    runOnUiThread(new Runnable() {
-                        @Override
-                        public void run() {
-                            if (status == YoutubeDL.UpdateStatus.DONE) {
-                                Toast.makeText(MainActivity.this, R.string.toast_ytdlp_updated, Toast.LENGTH_SHORT).show();
-                            } else {
-                                Toast.makeText(MainActivity.this, R.string.toast_ytdlp_latest, Toast.LENGTH_SHORT).show();
-                            }
-                        }
-                    });
-                } catch (final Exception e) {
-                    runOnUiThread(new Runnable() {
-                        @Override
-                        public void run() {
-                            String msg = e.getMessage() != null ? e.getMessage() : "Falha ao atualizar yt-dlp.";
-                            Toast.makeText(MainActivity.this, msg, Toast.LENGTH_LONG).show();
-                        }
-                    });
-                }
-            }
-        }, "SnapMidias-Update").start();
     }
 }
