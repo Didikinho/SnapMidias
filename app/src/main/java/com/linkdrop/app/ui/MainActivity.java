@@ -91,6 +91,67 @@ public final class MainActivity extends Activity implements DownloadStateBus.Lis
         updateFormatUI();
         refreshHistory();
         handleIncomingIntent(getIntent());
+        warmUpEngineAndAutoUpdate();
+    }
+
+    /**
+     * Pre-unpacks yt-dlp/FFmpeg/aria2c on app open so downloads start immediately,
+     * and auto-updates yt-dlp (first launch or every 72h) ONLY while the app is open.
+     * Exits immediately once complete -> 0% background battery drain when idle.
+     */
+    private void warmUpEngineAndAutoUpdate() {
+        final long lastUpdate = DownloadHistoryStore.getLastYtDlpUpdateMs(this);
+        final boolean needsUpdate = (lastUpdate == 0L)
+                || (System.currentTimeMillis() - lastUpdate >= YtDlpEngine.AUTO_UPDATE_INTERVAL_MS);
+
+        new Thread(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    YtDlpEngine.ensureInitialized(getApplicationContext());
+                    if (!needsUpdate) {
+                        return;
+                    }
+                    runOnUiThread(new Runnable() {
+                        @Override
+                        public void run() {
+                            if (!isWorking && !isFinishing()) {
+                                tvStatusPill.setText(R.string.status_updating);
+                                tvStatusPill.setBackgroundResource(R.drawable.bg_pill_working);
+                                tvStatusPill.setTextColor(getColor(R.color.text_primary));
+                            }
+                        }
+                    });
+                    final boolean updated = YtDlpEngine.autoUpdateIfNeeded(
+                            getApplicationContext(), YtDlpEngine.AUTO_UPDATE_INTERVAL_MS);
+                    runOnUiThread(new Runnable() {
+                        @Override
+                        public void run() {
+                            if (!isWorking && !isFinishing()) {
+                                tvStatusPill.setText(R.string.status_idle);
+                                tvStatusPill.setBackgroundResource(R.drawable.bg_pill_idle);
+                                tvStatusPill.setTextColor(getColor(R.color.success));
+                                if (updated) {
+                                    Toast.makeText(MainActivity.this,
+                                            R.string.toast_ytdlp_updated, Toast.LENGTH_SHORT).show();
+                                }
+                            }
+                        }
+                    });
+                } catch (Exception ignored) {
+                    runOnUiThread(new Runnable() {
+                        @Override
+                        public void run() {
+                            if (!isWorking && !isFinishing()) {
+                                tvStatusPill.setText(R.string.status_idle);
+                                tvStatusPill.setBackgroundResource(R.drawable.bg_pill_idle);
+                                tvStatusPill.setTextColor(getColor(R.color.success));
+                            }
+                        }
+                    });
+                }
+            }
+        }, "SnapMidias-WarmUp").start();
     }
 
     @Override

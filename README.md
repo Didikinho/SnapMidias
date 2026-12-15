@@ -19,18 +19,12 @@ Downloader minimalista para Android (8.0+ / API 26–35) alimentado por **`yause
 - **Armazenamento e visual preservados**:
   - Salva em `Downloads/LinkDrop` via `MediaStore.Downloads` (Android 10+) e mantém todos os IDs, cores (claro/escuro) e histórico de recentes.
 
-## Como compilar o APK (Android Studio ou linha de comando)
-O projeto usa `io.github.junkfood02.youtubedl-android:0.18.1` (Maven Central) com ABI splits (`arm64-v8a`, `armeabi-v7a` + universal) e `useLegacyPackaging = true` + `android:extractNativeLibs="true"`.
+## Como compilar o APK (Universal único)
+O projeto usa `io.github.junkfood02.youtubedl-android:0.18.1` (Maven Central) configurado com `ndk.abiFilters 'arm64-v8a', 'armeabi-v7a'` e `useLegacyPackaging = true` + `android:extractNativeLibs="true"`, gerando um **único APK universal (`SnapMidias.apk`)** compatível com celulares Android 64-bit e 32-bit.
 
 ```bash
-# Compilar APKs Debug (arm64-v8a, armeabi-v7a e universal)
-./gradlew assembleDebug
-
-# Compilar APKs Release
+# Compilar APK universal único
 ./gradlew assembleRelease
 ```
 
-Os APKs gerados ficam em `app/build/outputs/apk/debug/` (ou `release/`):
-- `app-arm64-v8a-debug.apk` (recomendado para a maioria dos celulares Android modernos)
-- `app-armeabi-v7a-debug.apk` (aparelhos 32-bit)
-- `app-universal-debug.apk` (ambas arquiteturas em um único arquivo)
+No GitHub Actions (`.github/workflows/build-apk.yml`), cada push gera e assina automaticamente o artefato **`SnapMidias-Universal-APK`** contendo apenas o **`SnapMidias.apk`**.

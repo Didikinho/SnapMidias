@@ -1,4 +1,4 @@
-name: Build SnapMidias APK (yt-dlp + FFmpeg + aria2c)
+name: Build SnapMidias APK (Universal)
 
 on:
   push:
@@ -15,7 +15,7 @@ jobs:
         uses: actions/checkout@v4
 
       - name: Set up JDK 17
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: 17
@@ -26,14 +26,11 @@ jobs:
       - name: Ensure gradlew is executable
         run: chmod +x ./gradlew
 
-      - name: Build signed Debug APKs (arm64-v8a, armeabi-v7a, universal)
-        run: ./gradlew assembleDebug --stacktrace
-
-      - name: Build Release APKs and sign with apksigner
+      - name: Build single universal Release APK and sign
         run: |
           ./gradlew assembleRelease --stacktrace
 
-          mkdir -p release_apks
+          mkdir -p release_apk
           KEYSTORE="snapmidias-ci.keystore"
           keytool -genkeypair -v \
             -keystore "${KEYSTORE}" \
@@ -47,32 +44,30 @@ jobs:
           APKSIGNER="${BUILD_TOOLS}/apksigner"
           ZIPALIGN="${BUILD_TOOLS}/zipalign"
 
-          for apk in app/build/outputs/apk/release/*-unsigned.apk; do
-            [ -f "$apk" ] || continue
-            base="$(basename "$apk" -release-unsigned.apk)"
-            abi="${base#app-}"
-            aligned="release_apks/aligned-${abi}.apk"
-            signed="release_apks/SnapMidias-${abi}.apk"
-            "${ZIPALIGN}" -f -p 4 "$apk" "$aligned"
-            "${APKSIGNER}" sign \
-              --ks "${KEYSTORE}" \
-              --ks-key-alias snapmidias \
-              --ks-pass pass:snapmidias123 \
-              --key-pass pass:snapmidias123 \
-              --v2-signing-enabled true \
-              --v3-signing-enabled true \
-              --out "$signed" \
-              "$aligned"
-            "${APKSIGNER}" verify --verbose "$signed"
-            rm -f "$aligned"
-          done
+          RAW_APK="app/build/outputs/apk/release/app-release-unsigned.apk"
+          if [ ! -f "${RAW_APK}" ]; then
+            RAW_APK="$(ls app/build/outputs/apk/release/*.apk | head -n 1)"
+          fi
 
-          ls -lh release_apks/
+          "${ZIPALIGN}" -f -p 4 "${RAW_APK}" "release_apk/aligned.apk"
+          "${APKSIGNER}" sign \
+            --ks "${KEYSTORE}" \
+            --ks-key-alias snapmidias \
+            --ks-pass pass:snapmidias123 \
+            --key-pass pass:snapmidias123 \
+            --v2-signing-enabled true \
+            --v3-signing-enabled true \
+            --out "release_apk/SnapMidias.apk" \
+            "release_apk/aligned.apk"
 
-      - name: Upload signed SnapMidias APKs (yt-dlp + FFmpeg + aria2c)
+          "${APKSIGNER}" verify --verbose "release_apk/SnapMidias.apk"
+          rm -f "release_apk/aligned.apk"
+          ls -lh "release_apk/SnapMidias.apk"
+
+      - name: Upload SnapMidias.apk (Universal)
         uses: actions/upload-artifact@v4
         with:
-          name: SnapMidias-APKs-ytdlp-ffmpeg
-          path: release_apks/SnapMidias-*.apk
+          name: SnapMidias-Universal-APK
+          path: release_apk/SnapMidias.apk
           if-no-files-found: error
           retention-days: 30

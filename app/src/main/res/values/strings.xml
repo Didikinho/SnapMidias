@@ -4,6 +4,7 @@
     <string name="app_subtitle">Downloader minimalista</string>
     <string name="status_idle">Inativo • 0% em 2º plano</string>
     <string name="status_working">Baixando…</string>
+    <string name="status_updating">Atualizando yt-dlp…</string>
     <string name="url_hint">Cole o link (YouTube, Instagram, vídeo…)</string>
     <string name="btn_paste">Colar</string>
     <string name="btn_clear">Limpar</string>

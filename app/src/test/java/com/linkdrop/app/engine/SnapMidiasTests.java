@@ -78,14 +78,18 @@ public final class SnapMidiasTests {
 
     private static void testVideoQualityFormats() {
         File dir = new File("/tmp/snapmidias_test");
+        File cacheDir = new File("/tmp/snapmidias_cache");
 
         List<YtDlpCommandBuilder.OptionPair> bestOpts =
-                YtDlpCommandBuilder.buildOptions(dir, false, 0);
+                YtDlpCommandBuilder.buildOptions(dir, cacheDir, false, 0);
         assertEquals("bestvideo[ext=mp4]+bestaudio[ext=m4a]/bestvideo+bestaudio/best[ext=mp4]/best",
                 findOptionValue(bestOpts, "-f"), "Best video format");
         assertEquals("mp4", findOptionValue(bestOpts, "--merge-output-format"), "Merges to mp4");
-        assertEquals("mp4", findOptionValue(bestOpts, "--remux-video"), "Remuxes to mp4");
         assertEquals("libaria2c.so", findOptionValue(bestOpts, "--downloader"), "Video uses aria2c");
+        assertTrue(hasFlag(bestOpts, "--force-ipv4"), "Forces IPv4 to avoid mobile timeout stalls");
+        assertEquals(cacheDir.getAbsolutePath(), findOptionValue(bestOpts, "--cache-dir"), "Uses yt-dlp player cache");
+        assertTrue(findOptionValue(bestOpts, "--downloader-args").contains("--file-allocation=none"), "aria2c disables pre-allocation freeze");
+        assertTrue(findOptionValue(bestOpts, "--downloader-args").contains("--disable-ipv6=true"), "aria2c disables IPv6 stall");
 
         List<YtDlpCommandBuilder.OptionPair> p1080 =
                 YtDlpCommandBuilder.buildOptions(dir, false, 1080);

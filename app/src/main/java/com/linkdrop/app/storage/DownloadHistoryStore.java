@@ -19,6 +19,7 @@ public final class DownloadHistoryStore {
     private static final String PREFS_NAME = "linkdrop_prefs";
     private static final String KEY_HISTORY = "history_json";
     private static final String KEY_CUSTOM_API = "custom_fallback_api";
+    private static final String KEY_LAST_YTDLP_UPDATE = "last_ytdlp_update_ms";
     private static final int MAX_ITEMS = 30;
 
     public static final class HistoryItem {
@@ -93,6 +94,18 @@ public final class DownloadHistoryStore {
         context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
                 .edit()
                 .putString(KEY_CUSTOM_API, url != null ? url.trim() : "")
+                .apply();
+    }
+
+    public static long getLastYtDlpUpdateMs(Context context) {
+        return context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                .getLong(KEY_LAST_YTDLP_UPDATE, 0L);
+    }
+
+    public static void setLastYtDlpUpdateMs(Context context, long timestampMs) {
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                .edit()
+                .putLong(KEY_LAST_YTDLP_UPDATE, timestampMs)
                 .apply();
     }
 

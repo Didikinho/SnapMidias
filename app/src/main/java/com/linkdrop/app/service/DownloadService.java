@@ -139,44 +139,80 @@ public final class DownloadService extends Service {
         final String platform = UrlUtils.detectPlatform(url) != null
                 ? UrlUtils.detectPlatform(url) : "Web";
         final String modeLabel = audioOnly ? "Áudio MP3" : "Vídeo MP4";
-        final String processId = "snapmidias_" + System.currentTimeMillis();
-        activeProcessId = processId;
 
         try {
-            updateProgress(platform + " • " + modeLabel, "Inicializando yt-dlp e FFmpeg…", -1);
+            if (!YtDlpEngine.isInitialized()) {
+                updateProgress(platform + " • " + modeLabel, "Preparando motor yt-dlp…", -1);
+                YtDlpEngine.ensureInitialized(this);
+            }
+
+            // First-ever launch (e.g., user shared a link straight after installing):
+            // update bundled yt-dlp automatically before downloading so lay users don't hit errors.
+            if (DownloadHistoryStore.getLastYtDlpUpdateMs(this) == 0L && !cancelled.get()) {
+                updateProgress(platform + " • " + modeLabel, "Atualizando yt-dlp (1ª vez)…", -1);
+                YtDlpEngine.autoUpdateIfNeeded(this, YtDlpEngine.AUTO_UPDATE_INTERVAL_MS);
+            }
+
+            updateProgress(platform + " • " + modeLabel, "Conectando…", -1);
 
             final long[] lastUpdateMs = new long[] { 0L };
-            YtDlpEngine.executeDownload(
-                    this,
-                    url,
-                    tempDir,
-                    audioOnly,
-                    maxQuality,
-                    processId,
-                    new YtDlpEngine.ProgressCallback() {
-                        @Override
-                        public void onProgress(float progress, long etaInSeconds, String line) {
-                            if (cancelled.get()) {
-                                return;
-                            }
-                            long now = System.currentTimeMillis();
-                            boolean isPostProcessing = line.contains("[ExtractAudio]")
-                                    || line.contains("[Merger]")
-                                    || line.contains("[VideoRemuxer]");
-                            if (!isPostProcessing && now - lastUpdateMs[0] < 200) {
-                                return;
-                            }
-                            lastUpdateMs[0] = now;
-
-                            int pct = isPostProcessing
-                                    ? 96
-                                    : (progress >= 0f ? Math.min(95, Math.round(progress * 0.95f)) : -1);
-                            String status = YtDlpCommandBuilder.formatProgressLine(
-                                    line, progress, etaInSeconds, audioOnly, maxQuality);
-                            updateProgress(platform + " • " + modeLabel, status, pct);
-                        }
+            final YtDlpEngine.ProgressCallback progressCb = new YtDlpEngine.ProgressCallback() {
+                @Override
+                public void onProgress(float progress, long etaInSeconds, String line) {
+                    if (cancelled.get()) {
+                        return;
                     }
-            );
+                    long now = System.currentTimeMillis();
+                    boolean isPostProcessing = line.contains("[ExtractAudio]")
+                            || line.contains("[Merger]")
+                            || line.contains("[VideoRemuxer]");
+                    if (!isPostProcessing && now - lastUpdateMs[0] < 200) {
+                        return;
+                    }
+                    lastUpdateMs[0] = now;
+
+                    int pct = isPostProcessing
+                            ? 96
+                            : (progress >= 0f ? Math.min(95, Math.round(progress * 0.95f)) : -1);
+                    String status = YtDlpCommandBuilder.formatProgressLine(
+                            line, progress, etaInSeconds, audioOnly, maxQuality);
+                    updateProgress(platform + " • " + modeLabel, status, pct);
+                }
+            };
+
+            long lastUpdateBeforeAttempt = DownloadHistoryStore.getLastYtDlpUpdateMs(this);
+            String processId = "snapmidias_" + System.currentTimeMillis();
+            activeProcessId = processId;
+            try {
+                YtDlpEngine.executeDownload(this, url, tempDir, audioOnly, maxQuality, processId, progressCb);
+            } catch (com.yausername.youtubedl_android.YoutubeDL.CanceledException e) {
+                throw e;
+            } catch (InterruptedException e) {
+                throw e;
+            } catch (Exception firstError) {
+                if (cancelled.get()) {
+                    throw firstError;
+                }
+                // Automatic self-heal: if yt-dlp wasn't just updated in the last 30 min,
+                // update yt-dlp (STABLE -> NIGHTLY fallback) and retry once automatically.
+                long elapsedSinceUpdate = System.currentTimeMillis() - lastUpdateBeforeAttempt;
+                if (elapsedSinceUpdate >= YtDlpEngine.RECOVERY_UPDATE_COOLDOWN_MS) {
+                    updateProgress(platform + " • " + modeLabel,
+                            "Atualizando yt-dlp automaticamente e tentando novamente…", -1);
+                    boolean updated = YtDlpEngine.updateForErrorRecovery(this);
+                    if (updated && !cancelled.get()) {
+                        clearDirectory(tempDir);
+                        String retryId = "snapmidias_retry_" + System.currentTimeMillis();
+                        activeProcessId = retryId;
+                        YtDlpEngine.executeDownload(
+                                this, url, tempDir, audioOnly, maxQuality, retryId, progressCb);
+                    } else {
+                        throw firstError;
+                    }
+                } else {
+                    throw firstError;
+                }
+            }
 
             if (cancelled.get()) {
                 DownloadStateBus.post(new DownloadStateBus.Snapshot(
@@ -340,6 +376,16 @@ public final class DownloadService extends Service {
 
     private void stopForegroundCompat() {
         stopForeground(STOP_FOREGROUND_REMOVE);
+    }
+
+    private static void clearDirectory(File dir) {
+        if (dir == null || !dir.isDirectory()) return;
+        File[] children = dir.listFiles();
+        if (children != null) {
+            for (File child : children) {
+                deleteRecursively(child);
+            }
+        }
     }
 
     private static void deleteRecursively(File file) {
